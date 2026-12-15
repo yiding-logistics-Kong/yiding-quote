@@ -423,7 +423,7 @@
           </div>
 
           <div class="field inquiry-import">
-            <label for="inquiryText">粘贴询价信息</label>
+            <label for="inquiryText">粘贴询价信息（自动识别）</label>
             <textarea id="inquiryText" rows="3" placeholder="例如 美国空派，邮编 90210，2 箱，总重 18 kg，单箱 40×30×25 cm"></textarea>
             <button type="button" class="action-btn" id="fillInquiryBtn">识别并填入</button>
             <button type="button" class="action-btn hidden" id="confirmInquiryRoute">确认使用当前线路</button>
@@ -433,6 +433,7 @@
                 <option value="per-carton">每组所写重量是单箱重量</option>
                 <option value="per-group">每组所写重量是该组总重量</option>
               </select>
+              <div id="cartonReview" role="status" style="font-size:13px;line-height:1.6;color:#875000;white-space:normal"></div>
             </div>
             <div class="hint" id="inquiryStatus" role="status" aria-live="polite"></div>
           </div>
@@ -1154,7 +1155,7 @@ function confirmInquiryRoute(){
  state.inquiryNeedsRoute=false;
  $('confirmInquiryRoute').textContent='确认使用当前线路';
  $('confirmInquiryRoute').classList.add('hidden');
- $('inquiryStatus').textContent='已确认线路：'+selected().g.label+'。请核对货物类型和收货地址类型后计算报价。';
+ $('inquiryStatus').textContent='已确认线路：'+selected().g.label+'。'+($('cartonRows').children.length?'已汇总 '+$('cartonRows').children.length+' 组箱规，共 '+$('pieces').value+' 件、'+$('weight').value+' kg、'+$('cbm').value+' 方。':'')+'请核对货物类型和收货地址类型后计算报价。';
  clearQuote();
 }
 function showServiceGroups(country){
@@ -1215,8 +1216,14 @@ const countryAliases={
 };
 const europeanAliases={德国:'germany',法国:'france',意大利:'italy',西班牙:'spain',荷兰:'netherlands',波兰:'poland',比利时:'belgium',奥地利:'austria',葡萄牙:'portugal',瑞典:'sweden',丹麦:'denmark',芬兰:'finland',爱尔兰:'ireland',希腊:'greece',捷克:'czechia',罗马尼亚:'romania',匈牙利:'hungary'};
 // 两种录入方式统一使用厘米和公斤，体积重、计费重不能代替实重。
-function cargoText(raw){
+// 仅在同一行的数字之间合并重复乘号，保留小数点、单位和原始询价。
+function normalizeDimensionMarks(raw){
  return raw.normalize('NFKC')
+  .replace(/(\d)[ \t]*(?:[xX×*✕✖∗]\uFE0F?[ \t]*)+(?=\d)/g,'$1×')
+  .replace(/(\d×\d+(?:\.\d+)?×\d+(?:\.\d+)?)\.(?=[ \t]+|$)/gm,'$1 ');
+}
+function cargoText(raw){
+ return normalizeDimensionMarks(raw)
   .replace(/(?:计费重(?:量)?|材积重(?:量)?|体积重(?:量)?|chargeable\s*weight|volumetric\s*weight)\s*[:=]?\s*\d+(?:\.\d+)?\s*(?:kgs?\b|公斤|千克|磅|lbs?\b)?/gi,' ')
   .replace(/(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)\s*(inches\b|inch\b|in\b|英寸|["″]|mm\b|毫米|m\b(?!\s*[³3])|米)/gi,(_,a,b,c,u)=>{
    const scale=/^(mm|毫米)$/i.test(u)?.1:/^(m|米)$/i.test(u)?100:2.54;
@@ -1365,7 +1372,19 @@ function readCartons(){
   return box;
  });
 }
+function updateCartonReview(){
+ const rows=readCartons(),notes=[];
+ const byGroup=$('cartonWeightMode').value==='per-group';
+ const raw=rows.map(b=>byGroup?b.weight*b.pieces:b.weight);
+ const per=Number(rows.reduce((s,b,i)=>s+raw[i]*b.pieces,0).toFixed(6));
+ const group=Number(raw.reduce((s,w)=>s+w,0).toFixed(6));
+ if(state.repairedMarks)notes.push('已合并重复乘号，请核对下方分组尺寸。');
+ if(rows.some(b=>b.pieces>1)&&Number.isFinite(per+group)&&per>0&&group>0)
+  notes.push(byGroup?'当前按每组总重合计 '+group+' kg。若标的是每件重量，请切换为单箱重量，合计 '+per+' kg。':'当前按每件重量合计 '+per+' kg。若标的是每组总重，请切换为该组总重量，合计 '+group+' kg。');
+ $('cartonReview').textContent=notes.join(' ');
+}
 function syncCartons(){
+ updateCartonReview();
  const boxes=readCartons();
  if(!boxes.length)return;
  const valid=boxes.every(box=>Object.values(box).every(v=>Number.isFinite(v)&&v>0)&&Number.isInteger(box.pieces));
@@ -1391,6 +1410,7 @@ function fillInquiry(){
  if(!$('inquiryText').value.match(/非偏远|不偏远|无偏远|偏远/))review.push('偏远情况未核实，暂按非偏远估算');
  
  const cargo=cargoText(text);
+ state.repairedMarks=/\d[ \t]*[xX×*✕✖∗]\uFE0F?[ \t]*[xX×*✕✖∗]/.test(text.normalize('NFKC'));
  let cartons=parseCartonGroups(text);
  const invalidCount=/(?:^|[^\d.])(?:-\s*\d+|\d+\.\d+|0+)\s*(?:箱|件|pcs\b)|(?:件数|箱数|cartons|pieces)\s*[:=]?\s*(?:-\s*\d+|\d+\.\d+|0+(?!\d))/i.test(cargo);
  const invalidCargo=/(?:^|[^\d])-\s*\d+(?:\.\d+)?\s*(?:kgs?\b|公斤|千克|[x×*])/i.test(cargo);
@@ -1429,6 +1449,7 @@ function fillInquiry(){
   review.push(problems.join('，')+'，请更正原文重新识别或手动填写');
  }
  drawCartons(cartons);
+ updateCartonReview();
  $('cartonWeightField').classList.toggle('hidden',!cartons.length);
  const perCarton=$('cartonWeightMode').value==='per-carton';
  if(cartons.length){
@@ -1589,8 +1610,12 @@ function initQuotePage(){
  document.querySelectorAll('.segment').forEach(b=>b.addEventListener('click',()=>{updateControls(b.dataset.group);confirmInquiryRoute();}));
  document.querySelectorAll('.form-body input,.form-body select').forEach(el=>{el.addEventListener('input',clearQuote);el.addEventListener('change',clearQuote);});
  $('confirmInquiryRoute').addEventListener('click',confirmInquiryRoute);
- $('inquiryText').addEventListener('input',()=>{
+ $('inquiryText').addEventListener('input',event=>{
   state.dirty=!!$('inquiryText').value.trim();clearQuote();
+  if(state.dirty&&event.inputType==='insertFromPaste'){
+   $('fillInquiryBtn').click();
+   return;
+  }
   $('inquiryStatus').textContent=state.dirty?'请点击识别并填入，重新核对本票数据。':'';
   if(!state.dirty){state.inquiryEuCountry=null;state.inquiryNeedsRoute=false;$('inquiryCountry').classList.add('hidden');$('confirmInquiryRoute').classList.add('hidden');}
  });
